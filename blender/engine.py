@@ -11,6 +11,7 @@ import time
 import bpy
 import numpy as np
 from . import export
+from .translations import _, portuguese
 
 EXE = os.path.join(os.path.dirname(__file__), "bin", "adreno-motor.exe")
 ID = "ADRENO_RT"
@@ -28,7 +29,7 @@ def summary(warnings):
     """one line per kind of approximation, naming the materials"""
     out = []
     for text, names in warnings.items():
-        names = sorted(set(names)); out.append(text + (" (%s%s)" % (", ".join(names[:4]), " e mais %d" % (len(names) - 4) if len(names) > 4 else "") if names else ""))
+        names = sorted(set(names)); out.append(text + (" (%s%s)" % (", ".join(names[:4]), _(" and %d more") % (len(names) - 4) if len(names) > 4 else "") if names else ""))
     return out
 
 
@@ -53,11 +54,11 @@ class AdrenoRender(bpy.types.RenderEngine):
     def run(self, dg, folder):
         s = dg.scene; r = s.render; opt = s.adreno_rt; k = r.resolution_percentage / 100; w, h = max(int(r.resolution_x * k), 1), max(int(r.resolution_y * k), 1); t0 = time.time()
         if not os.path.exists(EXE):
-            raise RuntimeError("falta o programa %s; reinstale a extensão" % EXE)
-        self.update_stats("", "Adreno: preparando a cena"); scene, out = os.path.join(folder, "cena.bin"), os.path.join(folder, "imagem.raw")
+            raise RuntimeError(_("the program %s is missing; reinstall the extension") % EXE)
+        self.update_stats("", "Adreno: " + _("preparing the scene")); scene, out = os.path.join(folder, "cena.bin"), os.path.join(folder, "imagem.raw")
         warnings, info = export.write(dg, scene, w, h, self.camera_override); lines = summary(warnings); t1 = time.time()
         for l in lines:
-            print("Adreno | aviso:", l)
+            print("Adreno | %s: %s" % (_("warning"), l))
         if lines:
             self.report({"WARNING"}, "Adreno: " + "; ".join(lines))
         x0 = y0 = 0; cw, ch = w, h
@@ -70,14 +71,14 @@ class AdrenoRender(bpy.types.RenderEngine):
             if a.size == w * h * 4:
                 rect.foreach_set(a.reshape(h, w, 4)[y0:y0 + ch, x0:x0 + cw].ravel()); self.update_result(res)
 
-        args = [EXE, scene, out, str(w), str(h), str(opt.samples), "--seed", str(opt.seed + (s.frame_current if opt.animate_seed else 0)), "--stdin"]
+        args = [EXE, scene, out, str(w), str(h), str(opt.samples), "--seed", str(opt.seed + (s.frame_current if opt.animate_seed else 0)), "--stdin"] + (["--pt"] if portuguese() else [])
         if opt.denoise:
             args += ["--oidn", os.path.join(os.path.dirname(bpy.app.binary_path), "blender.shared")]
         lost = stopped = None
         try:
             lost, stopped = self.drive(args, show, opt, info, t0, t1)
             if lost:            # Windows reset the graphics driver (another program, sleep, too much at once): once more, with less work at a time
-                print("Adreno | aviso: %s; tentando de novo com menos carga" % lost); self.report({"WARNING"}, "Adreno: a GPU parou no meio; recomecei com menos carga")
+                print("Adreno | %s: %s" % (_("warning"), _("%s; trying again with less load") % lost)); self.report({"WARNING"}, "Adreno: " + _("the GPU stopped midway; started again with less load"))
                 time.sleep(2); lost, stopped = self.drive(args + ["--calm"], show, opt, info, t0, t1)
             if lost:
                 raise RuntimeError(lost)
@@ -92,7 +93,7 @@ class AdrenoRender(bpy.types.RenderEngine):
         try:
             while True:
                 if not stopped and self.test_break():
-                    stopped = True; p.stdin.close(); self.update_stats("", "Adreno: cancelando"); t_stop = time.time()
+                    stopped = True; p.stdin.close(); self.update_stats("", "Adreno: " + _("canceling")); t_stop = time.time()
                 if stopped and time.time() - t_stop > 25:
                     break
                 try: l = q.get(timeout=0.1)
@@ -102,11 +103,11 @@ class AdrenoRender(bpy.types.RenderEngine):
                 tail.append(l); f = l.split(" ")
                 if f[0] == "PROG":
                     n, total, sec = int(f[1]), int(f[2]), float(f[3]); left = sec / n * (total - n); self.update_progress(n / total)
-                    self.update_stats("%d/%d amostras" % (n, total), "Adreno: faltam %d:%02d" % divmod(int(left + .5), 60) if n < total else "Adreno: removendo o ruído" if opt.denoise else "Adreno: finalizando")
+                    self.update_stats(_("%d/%d samples") % (n, total), "Adreno: " + (_("%d:%02d left") % divmod(int(left + .5), 60) if n < total else _("denoising") if opt.denoise else _("finishing")))
                 elif f[0] == "IMG" and not stopped: show()
                 elif f[0] == "ERR": error = l[4:]
                 elif f[0] == "WARN": self.report({"WARNING"}, "Adreno: " + l[5:])
-                elif f[0] == "DONE": finished = True; print("Adreno | %d triângulos, %d materiais, %d luzes, %d imagens | exportar %.1f s | %s | total %.1f s" % (info["triangles"], info["materials"], info["lights"], info["images"], t1 - t0, l[5:], time.time() - t0))
+                elif f[0] == "DONE": finished = True; print("Adreno | " + _("%d triangles, %d materials, %d lights, %d images | export %.1f s | %s | total %.1f s") % (info["triangles"], info["materials"], info["lights"], info["images"], t1 - t0, l[5:], time.time() - t0))
         finally:
             if p.poll() is None:
                 try: p.wait(3)
@@ -114,5 +115,5 @@ class AdrenoRender(bpy.types.RenderEngine):
         if stopped or finished:
             return None, not finished
         if p.returncode == 3:
-            return error or "a GPU parou de responder", None
-        raise RuntimeError(error or "o motor parou sem explicação: %s" % " / ".join(tail[-3:]))
+            return error or _("the GPU stopped responding"), None
+        raise RuntimeError(error or _("the engine stopped without an explanation: %s") % " / ".join(tail[-3:]))

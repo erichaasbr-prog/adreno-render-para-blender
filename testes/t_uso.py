@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Everyday use of the extension: cancel, clear errors, view layers, animation, alpha, settings kept in the file, disable/enable. args: <out dir>"""
+"""Everyday use of the extension: cancel, clear errors, view layers, animation, alpha, settings kept in the file, disable/enable. Run with blender --background."""
 import bpy, sys, os, time, importlib, tempfile
 import numpy as np
 OUT = tempfile.mkdtemp(prefix="uso_"); eng = importlib.import_module("bl_ext.user_default.adreno_render.engine"); AR = eng.AdrenoRender
@@ -16,9 +16,10 @@ def go(name, **k):
 
 
 go("normal")
-# cancel after 2 s of a long render
-s.adreno_rt.samples = 4000; t0 = time.time(); AR.test_break = lambda self: time.time() - t0 > 2; go("cancelar"); del AR.test_break; s.adreno_rt.samples = 16
-import subprocess; print("USO processo ainda vivo:", b"adreno-motor" in subprocess.run(["tasklist"], capture_output=True).stdout)
+# cancel after 3 s of a long render: in the background, Ctrl+C sets the same flag in Blender that Esc sets in a window (test_break itself cannot be replaced from Python)
+import signal, subprocess, threading
+s.adreno_rt.samples = 4000; r.resolution_x, r.resolution_y = 1920, 1200; threading.Timer(3, signal.raise_signal, (signal.SIGINT,)).start(); go("cancelar"); s.adreno_rt.samples = 16; r.resolution_x, r.resolution_y = 480, 300
+print("USO processo ainda vivo:", b"adreno-motor" in subprocess.run(["tasklist"], capture_output=True).stdout)
 # errors
 cam = s.camera; s.camera = None; go("sem camera"); s.camera = cam
 hid = [o for o in s.objects if o.type == "MESH"]; [setattr(o, "hide_render", True) for o in hid]; go("sem objeto"); [setattr(o, "hide_render", False) for o in hid]

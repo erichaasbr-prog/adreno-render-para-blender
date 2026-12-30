@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "adreno_render"
-version = "1.1.0"
+version = "1.2.0"
 name = "Adreno Render"
 tagline = "Final renders on the ray tracing hardware of Snapdragon X"
 maintainer = "Adreno Render contributors"

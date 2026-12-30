@@ -3,6 +3,7 @@
 import math
 import struct
 import numpy as np
+from .translations import _
 
 KIND = {"none": 0, "box": 1, "flat": 2, "brick": 3, "vertex": 4, "program": 5}
 BLEND = {k: i for i, k in enumerate(("MIX", "MULTIPLY", "ADD", "SUBTRACT", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "DIFFERENCE", "DIVIDE", "SOFT_LIGHT", "LINEAR_LIGHT"))}
@@ -83,7 +84,7 @@ class Compiler:
 
     def number(self, sock, what):
         if self.source(sock) is not None:
-            self.warn("textura ligada em \"%s\" ignorada (uso o valor fixo)" % what)
+            self.warn(_("texture linked to \"%s\" ignored (using the fixed value)") % what)
         return self.value(sock)[0]
 
     # ---- program emission
@@ -93,7 +94,7 @@ class Compiler:
 
     def reg(self):
         if not self.free:
-            raise Unsupported("árvore de nós grande demais")
+            raise Unsupported(_("node tree that is too large"))
         return self.free.pop()
 
     def release(self, *rs):
@@ -130,10 +131,10 @@ class Compiler:
         t, I = n.type, n.inputs; on = [i for i in I if i.enabled]
         if t == "TEX_COORD":
             if o.name == "Object" and n.object:
-                raise Unsupported("coordenada de outro objeto")
+                raise Unsupported(_("coordinates of another object"))
             k = {"Object": "obj", "Generated": "gen", "UV": ("uv", "")}.get(o.name)
             if k is None:
-                raise Unsupported("coordenada \"%s\"" % o.name)
+                raise Unsupported(_("coordinate \"%s\"") % o.name)
             return self.space(k)
         if t == "UVMAP": return self.space(("uv", n.uv_map))
         if t == "NEW_GEOMETRY" and o.name == "Position": return self.space("world")
@@ -145,7 +146,7 @@ class Compiler:
             r = self.vector(I["Vector"], "obj"); loc, rot, sc = (np.array(self.value(I[k]) if k in I and I[k].enabled else (0, 0, 0), float) for k in ("Location", "Rotation", "Scale"))
             vt = n.vector_type
             if vt == "TEXTURE":
-                raise Unsupported("Mapping do tipo Textura")
+                raise Unsupported(_("Mapping of the Texture type"))
             r = self.unary(SCALE, r, num=(*sc, 0, 0, 0))
             if np.abs(rot).max() > 1e-9:
                 cx, sx, cy, sy, cz, sz = (f(a) for a in rot for f in (math.cos, math.sin))
@@ -160,13 +161,13 @@ class Compiler:
             if not n.image:
                 return self.constant((1, 0, 1))
             if n.projection not in {"FLAT", "BOX"} or n.image.source == "TILED":
-                raise Unsupported("projeção de imagem %s" % n.projection.lower())
+                raise Unsupported(_("image projection %s") % n.projection.lower())
             r = self.vector(I["Vector"], ("uv", "")); e = {"REPEAT": 0, "EXTEND": 1, "CLIP": 2, "MIRROR": 3}[n.extension]; self.has_image = True
             r = self.unary(IMAGE, r, mode=(n.projection == "BOX") | e << 1, num=(self.image_id(n.image, e == 0),))
             return self.unary(CHANNEL, r, mode=3) if o.name == "Alpha" else r
         if t == "TEX_NOISE":
             if n.noise_dimensions != "3D" or n.noise_type != "FBM":
-                raise Unsupported("ruído %s %s" % (n.noise_dimensions, n.noise_type))
+                raise Unsupported(_("noise %s %s") % (n.noise_dimensions, n.noise_type))
             v = [self.number(I[k], k) for k in ("Scale", "Detail", "Roughness", "Lacunarity", "Distortion")]; r = self.vector(I["Vector"], "gen")
             return self.unary(NOISE, r, mode=n.normalize | (2 if o.type == "RGBA" else 0), num=v)
         if t == "TEX_WAVE":
@@ -174,11 +175,11 @@ class Compiler:
             return self.unary(WAVE, r, mode=AXIS[n.rings_direction if rings else n.bands_direction] | rings << 2 | {"SIN": 0, "SAW": 1, "TRI": 2}[n.wave_profile] << 3, num=v)
         if t == "TEX_BRICK":
             if n.squash != 1.0 and n.squash_frequency:
-                self.warn("achatamento dos tijolos ignorado")
+                self.warn(_("brick squash ignored"))
             v = {k: self.number(I[k], k) for k in ("Scale", "Mortar Size", "Mortar Smooth", "Bias", "Brick Width", "Row Height")}; c = []
             for k in ("Color1", "Color2", "Mortar"):
                 if self.source(I[k]) is not None:
-                    self.warn("textura ligada na cor do tijolo ignorada")
+                    self.warn(_("texture linked to the brick color ignored"))
                 c.append((*self.value(I[k]), 0))
             r = self.vector(I["Vector"], "gen"); r = self.unary(BRICK, r, mode=min(n.offset_frequency, 99), num=(v["Brick Width"], v["Row Height"], v["Scale"], v["Mortar Size"], v["Mortar Smooth"], v["Bias"], n.offset), extra=c)
             return self.unary(CHANNEL, r, mode=3) if o.type == "VALUE" else r
@@ -189,18 +190,18 @@ class Compiler:
             a, b = self.evaluate(I["Color2"], "RGBA"), self.evaluate(I["Color1"], "RGBA"); self.emit(MIX, r, a, b, r, mode=16); self.release(a, b); return r
         if t == "TEX_GRADIENT":
             if n.gradient_type not in GRADIENT:
-                raise Unsupported("gradiente %s" % n.gradient_type.lower())
+                raise Unsupported(_("gradient %s") % n.gradient_type.lower())
             return self.unary(GRAD, self.vector(I["Vector"], "gen"), mode=GRADIENT[n.gradient_type])
         if t == "VALTORGB":
             if o.name == "Alpha":
-                raise Unsupported("alfa da rampa de cores")
+                raise Unsupported(_("alpha of the color ramp"))
             cr = n.color_ramp; e = sorted(((x.position, *x.color[:3]) for x in cr.elements), key=lambda x: x[0]); r = self.evaluate(I[0], "VALUE")
             return self.unary(RAMP, r, mode=len(e), num=({"LINEAR": 0, "CONSTANT": 1}.get(cr.interpolation, 2),), extra=e)
         if t in {"MIX_RGB", "MIX"}:
             fac, a, b = (I[0], I[1], I[2]) if t == "MIX_RGB" else [i for i in on if i.name in {"Factor", "A", "B"}]
             colour = t == "MIX_RGB" or n.data_type == "RGBA"; bt = n.blend_type if colour else "MIX"
             if bt not in BLEND or (t == "MIX" and n.data_type == "ROTATION"):
-                raise Unsupported("mistura %s" % bt.lower())
+                raise Unsupported(_("mix %s") % bt.lower())
             w = "RGBA" if colour else a.type; ra, rb = self.evaluate(a, w), self.evaluate(b, w); m = BLEND[bt] | (32 if (n.use_clamp if t == "MIX_RGB" else n.clamp_result) else 0)
             if self.source(fac) is None:
                 rc, num = 0, (self.value(fac)[0],)
@@ -210,7 +211,7 @@ class Compiler:
         if t in {"MATH", "VECT_MATH"}:
             tab = MATH if t == "MATH" else VMATH
             if n.operation not in tab:
-                raise Unsupported("operação %s" % n.operation.lower())
+                raise Unsupported(_("operation %s") % n.operation.lower())
             rs = [self.evaluate(i) for i in on][:3]; k = tab[n.operation]
             if t == "VECT_MATH" and n.operation == "SCALE":
                 rs = [rs[0], 0, rs[1]]
@@ -218,31 +219,31 @@ class Compiler:
             self.emit(MATHS if t == "MATH" else VMATHS, d, *rs, k | (32 if t == "MATH" and n.use_clamp else 0)); self.release(*set(rs) - {d}); return d
         if t in {"COMBXYZ", "COMBINE_COLOR"}:
             if t == "COMBINE_COLOR" and n.mode != "RGB":
-                raise Unsupported("combinar cor em %s" % n.mode)
+                raise Unsupported(_("combine color in %s") % n.mode)
             rs = [self.evaluate(i, "VALUE") for i in I[:3]]; d = next((x for x in rs if x), 0) or self.reg(); self.emit(COMBINE, d, *rs); self.release(*set(rs) - {d}); return d
         if t in {"SEPXYZ", "SEPARATE_COLOR"}:
             if t == "SEPARATE_COLOR" and n.mode != "RGB":
-                raise Unsupported("separar cor em %s" % n.mode)
+                raise Unsupported(_("separate color in %s") % n.mode)
             return self.unary(CHANNEL, self.evaluate(I[0]), mode=list(n.outputs).index(o))
         if t == "RGBTOBW": return self.unary(GREY, self.evaluate(I[0], "RGBA"))
         if t == "INVERT": return self.unary(INVERT, self.evaluate(I["Color"], "RGBA"), num=(self.number(I[0], "Fac"),))
         if t == "GAMMA": return self.unary(GAMMA, self.evaluate(I["Color"], "RGBA"), num=(self.number(I["Gamma"], "Gamma"),))
         if t == "BRIGHTCONTRAST":
-            v = [self.number(i, "Brilho/Contraste") for i in I[1:3]]; return self.unary(BRIGHT, self.evaluate(I[0], "RGBA"), num=v)
+            v = [self.number(i, _("Bright/Contrast")) for i in I[1:3]]; return self.unary(BRIGHT, self.evaluate(I[0], "RGBA"), num=v)
         if t == "HUE_SAT":
             v = [self.number(I[k], k) for k in ("Hue", "Saturation", "Value")] + [self.number(next(i for i in I if i.name in {"Fac", "Factor"}), "Fac")]; return self.unary(HSV, self.evaluate(I["Color"], "RGBA"), num=v)
         if t == "MAP_RANGE" and n.data_type == "FLOAT" and n.interpolation_type == "LINEAR":
             v = [self.number(i, i.name) for i in on[1:5]]; return self.unary(MAP, self.evaluate(on[0], "VALUE"), mode=int(n.clamp), num=v)
         if t == "CLAMP" and n.clamp_type == "MINMAX":
             v = [self.number(i, i.name) for i in I[1:3]]; return self.unary(CLAMP, self.evaluate(I[0], "VALUE"), num=v)
-        raise Unsupported("nó \"%s\"" % n.bl_label)
+        raise Unsupported(_("node \"%s\"") % n.bl_label)
 
     def program(self, sock, want):
         """compiles an input into the program table; returns its position (0 = none)"""
         self.code, self.free = [], [7, 6, 5, 4, 3, 2, 1]; r = self.evaluate(sock, want); self.emit(END, 0, r)
         at = len(self.table); self.table += self.code
         if len(self.table) > PROGRAM_MAX:
-            raise RuntimeError("cena com nós de material demais para a GPU")
+            raise RuntimeError(_("too many material nodes in the scene for the GPU"))
         return at
 
     # ---- fast paths
@@ -296,7 +297,7 @@ class Compiler:
         """fills colour and bump; returns the texture space needed"""
         h = self.source(bump.inputs["Height"]) if bump else None
         if bump:
-            r[3, 3], r[4, 3] = self.number(bump.inputs["Strength"], "força do relevo"), self.number(bump.inputs["Distance"], "distância do relevo") * (-1 if bump.invert else 1)
+            r[3, 3], r[4, 3] = self.number(bump.inputs["Strength"], _("bump strength")), self.number(bump.inputs["Distance"], _("bump distance")) * (-1 if bump.invert else 1)
             if h is None:
                 r[3, 3] = 0
         s = self.source(sock); r[0, :3] = self.value(sock) if s is None else (0.5, 0.5, 0.5)
@@ -313,7 +314,7 @@ class Compiler:
         if s and not h and s[0].type == "VERTEX_COLOR" and s[1].name == "Color":
             r[1, 3] = KIND["vertex"]; return "col", s[0].layer_name
         if emitting:
-            self.warn("emissão com nós além de imagem ou tijolo: uso cor média"); return None
+            self.warn(_("emission with nodes other than image or brick: using the average color")); return None
         start = len(self.table)
         for self.mixed in (False, True):
             self.spaces = set(); del self.table[start:]
@@ -321,7 +322,7 @@ class Compiler:
             if len(self.spaces) < 2:
                 break
             if self.spaces != {"obj", "gen"}:
-                raise Unsupported("mais de um tipo de coordenada no mesmo material")
+                raise Unsupported(_("more than one kind of coordinates in the same material"))
             self.per_object = True
         r[1, 3] = KIND["program"]; r[7] = pc, ph, 1.0 if self.has_image else 0.0, 0
         if self.has_image:                      # largest mapping scale in the height program: the bump step follows the texel size
@@ -332,23 +333,23 @@ class Compiler:
         i = n.inputs; num = lambda k: self.number(i[k], k)
         b = self.source(i["Normal"]); b = b[0] if b else None
         if b and b.type != "BUMP":
-            self.warn("nó \"%s\" na normal ignorado" % b.bl_label); b = None
+            self.warn(_("node \"%s\" on the normal ignored") % b.bl_label); b = None
         elif b and b.inputs["Normal"].is_linked:
-            self.warn("relevos encadeados: uso só o último")
+            self.warn(_("chained bumps: using only the last one"))
         r[0, 3] = min(max(num("Roughness"), 0.0), 1.0); r[1, 0] = num("Metallic"); r[1, 1] = tr = num("Transmission Weight"); ior = num("IOR"); r[9, 3] = ior
         if 0 < tr < 1:
-            self.warn("transmissão parcial arredondada para 0 ou 1")
+            self.warn(_("partial transmission rounded to 0 or 1"))
         if tr <= 0.5:                           # share of the default (ior 1.5) reflection
             f = ((ior - 1) / (ior + 1)) ** 2 / 0.04 * 2 * num("Specular IOR Level"); r[9, 3] = min(f, 25.0)
-        for k, what in (("Coat Weight", "verniz"), ("Sheen Weight", "brilho de tecido"), ("Subsurface Weight", "dispersão sob a superfície"), ("Anisotropic", "anisotropia"), ("Thin Film Thickness", "película fina")):
+        for k, what in (("Coat Weight", "coat"), ("Sheen Weight", "sheen"), ("Subsurface Weight", "subsurface scattering"), ("Anisotropic", "anisotropy"), ("Thin Film Thickness", "thin film")):
             if k in i and (i[k].is_linked or i[k].default_value > 1e-4):
-                self.warn("%s ignorado(a)" % what)
+                self.warn(_("%s ignored") % _(what))
         if "Specular Tint" in i and (i["Specular Tint"].is_linked or min(i["Specular Tint"].default_value[:3]) < 0.999):
-            self.warn("cor do reflexo ignorada")
+            self.warn(_("specular tint ignored"))
         sp = self.colour(r, i["Base Color"], b); e = num("Emission Strength")
         if e > 0:
             if self.source(i["Emission Color"]):
-                self.warn("textura na cor de emissão ignorada")
+                self.warn(_("texture on the emission color ignored"))
             r[4, :3] = np.array(self.value(i["Emission Color"])) * e
         a = self.source(i["Alpha"])
         if a is None:
@@ -360,7 +361,7 @@ class Compiler:
             if c and (sp is None or sp == c[1]):
                 r[8] = 2, 1, self.image_id(a[0].image), 0; r[9, :3] = c[0]; sp = c[1]
             else:
-                self.warn("transparência com nós não suportada: tratado como opaco")
+                self.warn(_("transparency with nodes not supported: treated as opaque"))
         return sp
 
     def shader(self, r, s):
@@ -376,7 +377,7 @@ class Compiler:
         if t == "BSDF_TRANSPARENT":
             r[8] = 1, 0, 0, 0; return None
         if t == "MIX_SHADER":
-            f = self.number(n.inputs[0], "mistura de shaders"); a, b = self.source(n.inputs[1]), self.source(n.inputs[2]); ta, tb = (x[0].type if x else None for x in (a, b))
+            f = self.number(n.inputs[0], _("shader mix")); a, b = self.source(n.inputs[1]), self.source(n.inputs[2]); ta, tb = (x[0].type if x else None for x in (a, b))
             if tb == "BSDF_TRANSPARENT":
                 a, b, ta, tb, f = b, a, tb, ta, 1 - f
             if ta == "BSDF_TRANSPARENT" and b:       # part of the surface lets everything through
@@ -389,17 +390,17 @@ class Compiler:
             if tb == "BSDF_TRANSLUCENT" and ta in {"BSDF_DIFFUSE", "BSDF_PRINCIPLED"}:
                 sp = self.shader(r, a); q = self.source(b[0].inputs["Color"])
                 if r[1, 3] == KIND["brick"]:
-                    raise Unsupported("folha com tijolos")
+                    raise Unsupported(_("translucent surface with bricks"))
                 r[1, 2] = 2 if ta == "BSDF_DIFFUSE" and r[1, 3] == 0 else 3; r[6] = f, 0, 0, 0; r[5] = 1, 1, 1, 1
                 if q is None:
                     r[5] = *self.value(b[0].inputs["Color"]), 0
                 elif q[0].type != "VERTEX_COLOR" or r[1, 3] != KIND["vertex"]:
-                    self.warn("translucência usa a mesma cor da superfície")
+                    self.warn(_("translucency uses the same color as the surface"))
                 if r[1, 2] == 2: r[9, 3] = 1
                 return sp
             if f in (0.0, 1.0):
                 return self.shader(r, b if f else a)
-        raise Unsupported("shader \"%s\"" % (n.bl_label if n else "vazio"))
+        raise Unsupported(_("shader \"%s\"") % (n.bl_label if n else _("empty")))
 
     def material(self, m, box):
         """record (10 vec4), texture space, whether it depends on the object. box = (low corner, size) of the object's generated coordinates"""
@@ -410,10 +411,10 @@ class Compiler:
         if out is None:
             r[0] = 0, 0, 0, 1; r[9, 3] = 0; return r, None, False
         if out.inputs["Displacement"].is_linked:
-            self.warn("deslocamento ignorado")
+            self.warn(_("displacement ignored"))
         try:
             sp = self.shader(r, self.source(out.inputs["Surface"]))
         except Unsupported as e:
-            self.warn("%s não suportado: uso cor lisa" % e); del self.table[start:]; r[1, 3] = 0; r[3, 3] = 0; r[7] = 0; sp = None
+            self.warn(_("%s not supported: using a flat color") % e); del self.table[start:]; r[1, 3] = 0; r[3, 3] = 0; r[7] = 0; sp = None
             c = getattr(m, "diffuse_color", (.5, .5, .5))[:3]; r[0, :3] = c if tuple(c) != (.8, .8, .8) or r[0, :3].max() == 0 else r[0, :3]
         return r, sp, self.per_object

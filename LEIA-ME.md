@@ -27,6 +27,8 @@ Para remover: Preferences → Add-ons → Adreno Render → Uninstall. Suas cena
 
 Materiais, luzes, câmera e gerenciamento de cor são os que já estão na cena.
 
+O plugin fala português e inglês, e segue o idioma do Blender. Para usar português com o Blender em inglês, escolha em Preferences → Add-ons → Adreno Render → Language.
+
 ## Linha de comando
 
 ```

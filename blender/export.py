@@ -4,6 +4,7 @@ import math
 import bpy
 import numpy as np
 from . import nodes
+from .translations import _
 
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
 MAX_LIGHTS = 170
@@ -23,7 +24,7 @@ class Images:
         if key not in self.ids:
             w, h = im.size
             if not w or not h or not im.channels:
-                self.warn("imagem não encontrada: %s" % im.name); a = np.array([[[1, 0, 1, 1]]], np.float32)
+                self.warn(_("image not found: %s") % im.name); a = np.array([[[1, 0, 1, 1]]], np.float32)
             else:
                 p = np.empty(w * h * im.channels, np.float32); im.pixels.foreach_get(p); p = p.reshape(h, w, im.channels); a = np.ones((h, w, 4), np.float32)
                 if im.channels == 1: a[..., :3] = p
@@ -46,7 +47,7 @@ def coordinates(space, me, co, tv, tl, M, box, warn):
     else:
         a = me.color_attributes.get(name) if name else me.color_attributes[me.color_attributes.render_color_index] if len(me.color_attributes) else None
         if a: c = read(a.data, "color", 4).reshape(-1, 4)[:, :3]; out[:] = c[tv if a.domain == "POINT" else tl]
-        else: warn("cor de vértice \"%s\" não encontrada" % name)
+        else: warn(_("color attribute \"%s\" not found") % name)
     return out
 
 
@@ -86,19 +87,19 @@ def geometry(dg, comp, warn):
         pw = (P @ M[:, :3].T + M[:, 3]).astype(np.float32); nw = cn @ IT.T; nw /= np.maximum(np.linalg.norm(nw, axis=-1, keepdims=True), 1e-12)
         ar = np.linalg.norm(np.cross(pw[:, 1] - pw[:, 0], pw[:, 2] - pw[:, 0]), axis=1) / 2; ok = ar > 1e-14; shadow = o.visible_shadow; cl = np.full(n, -1, np.int32)
         if not o.visible_camera:
-            warn("objeto invisível para a câmera ainda aparece: %s" % o.name)
+            warn(_("object hidden from the camera still shows: %s") % o.name)
         for i in np.unique(mi[em]):
             cl[(mi == i) & em] = len(clusters); clusters.append(int(i))
         parts.append((pw[ok], nw[ok].astype(np.float32), tc[ok], mi[ok], np.where(op[ok], 1, 0) if shadow else np.full(int(ok.sum()), 2), cl[ok], ar[ok].astype(np.float32)))
     if not parts:
-        raise RuntimeError("a cena não tem nenhuma superfície visível")
+        raise RuntimeError(_("the scene has no visible surface"))
     return recs, [np.concatenate(x) for x in zip(*parts)], clusters
 
 
 def lamp(o, M, warn):
     d = o.data; z = M.to_3x3().col[2].normalized(); c = np.array(d.color[:3], float) * d.energy * 2 ** getattr(d, "exposure", 0.0); r = np.zeros((6, 4), np.float32)
     if getattr(d, "use_temperature", False): c *= np.array(d.temperature_color[:3])
-    if d.node_tree and any(n.type not in {"EMISSION", "OUTPUT_LIGHT"} for n in d.node_tree.nodes): warn("nós na luz \"%s\" ignorados" % o.name)
+    if d.node_tree and any(n.type not in {"EMISSION", "OUTPUT_LIGHT"} for n in d.node_tree.nodes): warn(_("nodes on the light \"%s\" ignored") % o.name)
     r[0, :3] = M.translation; r[5, 3] = o.visible_glossy | o.visible_camera << 1
     if d.type in {"POINT", "SPOT"}:
         R = max(d.shadow_soft_size, 1e-3); r[1] = *(c / (4 * math.pi) / (math.pi * R * R)), R; r[3, 1] = lum(c) / (4 * math.pi)
@@ -121,8 +122,8 @@ def lights(dg, recs, V, mi, cl, ar, clusters, warn):
         if not len(t): continue
         r = recs[m]; e = r[4, :3] * (r[0, :3] if r[1, 2] == 1 else 1); found.append((lum(e) * float(ar[t].sum()) / 2, t, e))
     found.sort(key=lambda x: -x[0])
-    if nl + len(found) > MAX_LIGHTS: warn("mais de %d luzes: as mais fracas têm mais ruído" % MAX_LIGHTS)
-    if nl > MAX_LIGHTS: raise RuntimeError("cena com lâmpadas demais (%d; o limite é %d)" % (nl, MAX_LIGHTS))
+    if nl + len(found) > MAX_LIGHTS: warn(_("more than %d lights: the weakest ones have more noise") % MAX_LIGHTS)
+    if nl > MAX_LIGHTS: raise RuntimeError(_("too many lamps in the scene (%d; the limit is %d)") % (nl, MAX_LIGHTS))
     for I, t, e in found[:MAX_LIGHTS - nl]:
         q = V[t]; lo, hi = q.min((0, 1)), q.max((0, 1)); a = ar[t].astype(np.float64); r = np.zeros((6, 4), np.float32); cdf = np.cumsum(a) / a.sum(); cdf[-1] = 1
         r[0] = *((lo + hi) / 2), 4; r[1] = *e, np.linalg.norm(hi - lo) / 2; r[3] = 0, I, n, len(t); r[4, 3] = a.sum(); r[5, 3] = 3
@@ -137,10 +138,10 @@ def background(s, warn):
     out = next((n for n in w.node_tree.nodes if n.type == "OUTPUT_WORLD" and n.is_active_output), None); l = out.inputs["Surface"].links if out else None
     if not l: return np.zeros(3)
     n = l[0].from_node
-    if n.type != "BACKGROUND": warn("mundo com nó \"%s\" não suportado: fundo preto" % n.bl_label); return np.zeros(3)
+    if n.type != "BACKGROUND": warn(_("world with the node \"%s\" not supported: black background") % n.bl_label); return np.zeros(3)
     c = np.array(n.inputs["Color"].default_value[:3])
     if n.inputs["Color"].is_linked:
-        t = n.inputs["Color"].links[0].from_node; warn("imagem ou céu no mundo: uso a cor média")
+        t = n.inputs["Color"].links[0].from_node; warn(_("image or sky in the world: using its average color"))
         if t.type == "TEX_ENVIRONMENT" and t.image and t.image.size[0]:
             p = np.empty(len(t.image.pixels), np.float32); t.image.pixels.foreach_get(p); p = p.reshape(t.image.size[1], t.image.size[0], -1)[..., :3]; q = np.sin((np.arange(len(p)) + .5) / len(p) * math.pi); c = (p.mean(1) * q[:, None]).sum(0) / q.sum()
         else: c = np.array((.3, .35, .45))
@@ -149,7 +150,7 @@ def background(s, warn):
 
 def camera(P, cam, s, width, height, warn):
     c = cam.data; M = cam.matrix_world.normalized(); x, y, z = (np.array(M.col[i][:3]) for i in range(3)); f = np.array(c.view_frame(scene=s)); ortho = c.type == "ORTHO"
-    if c.type not in {"PERSP", "ORTHO"}: warn("câmera panorâmica não suportada: uso perspectiva")
+    if c.type not in {"PERSP", "ORTHO"}: warn(_("panoramic camera not supported: using perspective"))
     k = 1 if ortho else -f[0, 2]; lo, hi = f.min(0)[:2] / k, f.max(0)[:2] / k; h, m = (hi - lo) / 2, (hi + lo) / 2; pos = np.array(M.translation)
     if ortho: pos = pos + x * m[0] + y * m[1]; m = m * 0
     P[0] = *pos, 1 / h[0]; P[1] = *(x * h[0]), c.clip_start; P[2, :3] = y * h[1]; P[3, :3] = -z + x * m[0] + y * m[1]; P[8, 1] = ortho
@@ -163,11 +164,11 @@ def write(dg, path, width, height, cam=None):
     recs, (V, N, T, mi, grp, cl, ar), clusters = geometry(dg, comp, warn)
     order = np.argsort(grp, kind="stable"); V, N, T, mi, grp, cl, ar = (x[order] for x in (V, N, T, mi, grp, cl, ar))
     L, nl, li, E = lights(dg, recs, V, mi, cl, ar, clusters, warn); n = len(V)
-    if len(recs) > 4096: raise RuntimeError("cena com materiais demais (%d; o limite é 4096)" % len(recs))
+    if len(recs) > 4096: raise RuntimeError(_("too many materials in the scene (%d; the limit is 4096)") % len(recs))
     tri = np.zeros((n, 3, 4), np.float32); tri[..., :3] = V; tri[:, 0, 3], tri[:, 1, 3], tri[:, 2, 3] = mi, li, ar
     att = np.concatenate([N.reshape(n, 9), T.reshape(n, 9), np.zeros((n, 2), np.float32)], 1).astype(np.float32)
     P = np.zeros((12, 4), np.float32); cam = cam or s.camera; cam = cam and cam.evaluated_get(dg)
-    if not cam: raise RuntimeError("a cena não tem câmera")
+    if not cam: raise RuntimeError(_("the scene has no camera"))
     camera(P, cam, s, width, height, warn)
     sigma = {"BOX": 0.2887, "GAUSSIAN": 0.25}.get(get("pixel_filter_type", ""), 0.27695)      # Cycles' filters as a gaussian, per pixel of width; it applies Blackman-Harris over twice the width
     P[4] = (grp == 0).sum(), n, len(L), nl; lim = lambda v: 3 * v if v > 0 else 1e30; k = min(get("max_bounces", 12), 14)
@@ -175,9 +176,9 @@ def write(dg, path, width, height, cam=None):
     P[7] = k, min(get("diffuse_bounces", 4), 14), min(get("glossy_bounces", 4), 14), min(get("transmission_bounces", 12), 14); P[8, 0] = lim(get("sample_clamp_direct", 0.0)); P[8, 3] = s.render.film_transparent
     for i in s.objects:
         if i.hide_render: continue
-        if i.type == "VOLUME": warn("volumes ignorados")
-        if i.type in {"CURVES", "POINTCLOUD"} or any(p.settings.type == "HAIR" and p.settings.render_type == "PATH" for p in i.particle_systems): warn("cabelo e nuvens de pontos ignorados")
-    if s.render.use_motion_blur: warn("desfoque de movimento ignorado")
+        if i.type == "VOLUME": warn(_("volumes ignored"))
+        if i.type in {"CURVES", "POINTCLOUD"} or any(p.settings.type == "HAIR" and p.settings.render_type == "PATH" for p in i.particle_systems): warn(_("hair and point clouds ignored"))
+    if s.render.use_motion_blur: warn(_("motion blur ignored"))
     tab, off = np.zeros((len(images.data), 4), np.uint32), 0
     for i, t in enumerate(images.data): tab[i] = off, t.shape[1], t.shape[0], not images.wraps[i]; off += t.shape[0] * t.shape[1]
     sec = [P, tri, att, np.array(recs, np.float32), L, E, np.array(comp.table, np.float32), tab]; size = [x.nbytes for x in sec] + [off * 4]

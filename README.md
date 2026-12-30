@@ -14,7 +14,7 @@ Cycles has no GPU backend for these laptops, so it renders on the CPU. This add-
 
 Tested **only** on the Adreno X1-45, with Windows 11 and Blender 5.3.1. Other Adreno GPUs with `VK_KHR_ray_query` may work and have not been tried. Reports are welcome.
 
-The interface and messages are in Brazilian Portuguese for now.
+The interface and messages are in English and Brazilian Portuguese. They follow Blender's language. To use the other one, choose it in Preferences → Add-ons → Adreno Render → Language.
 
 ## Install
 

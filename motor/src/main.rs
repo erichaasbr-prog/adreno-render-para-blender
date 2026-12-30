@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Path tracer on the Adreno's ray tracing hardware, driven by the Blender add-on.
-//! usage: adreno-motor <scene> <out.raw> <width> <height> <samples> [--oidn <folder with OpenImageDenoise.dll>] [--seed n] [--rows n] [--calm] [--stdin]
-//! out.raw: float RGBA, bottom row first, refreshed while rendering. stdout: DEV, PROG <done> <total> <s>, IMG, DONE, ERR. With --stdin, a line on stdin, or its end, cancels.
+//! usage: adreno-motor <scene> <out.raw> <width> <height> <samples> [--oidn <folder with OpenImageDenoise.dll>] [--seed n] [--rows n] [--calm] [--pt] [--stdin]
+//! out.raw: float RGBA, bottom row first, refreshed while rendering. stdout: DEV, PROG <done> <total> <s>, IMG, DONE, ERR. With --stdin, a line on stdin, or its end, cancels. With --pt, messages are in Portuguese.
 //! exit code: 0 done or cancelled, 1 error, 3 the GPU stopped answering (--calm gives it less work at a time)
 #![allow(non_snake_case)]
 mod denoise;
@@ -19,6 +19,7 @@ use vk::*;
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static LOST: AtomicBool = AtomicBool::new(false); // the GPU stopped: worth another try with less work at a time
+static PT: AtomicBool = AtomicBool::new(false); // messages in Portuguese
 static SPV: [&[u8]; 7] = [
     include_bytes!("../shaders/spv/1.spv"), include_bytes!("../shaders/spv/2.spv"), include_bytes!("../shaders/spv/3.spv"),
     include_bytes!("../shaders/spv/4.spv"), include_bytes!("../shaders/spv/5.spv"), include_bytes!("../shaders/spv/6.spv"),
@@ -31,13 +32,14 @@ const SLOT: usize = 112; // bytes per path in flight: 7 vec4
 /// Room of the uniform buffers (0: not one); index = binding.
 const UNIFORM: [usize; 16] = [0, 192, 0, 0, 0, 65536, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65536];
 
+fn tr(en: &'static str, pt: &'static str) -> &'static str { if PT.load(Ordering::Relaxed) { pt } else { en } }
 fn say(s: String) {
     let mut o = std::io::stdout();
     if writeln!(o, "{}", s).and_then(|_| o.flush()).is_err() { CANCEL.store(true, Ordering::Relaxed); } // nobody is listening any more
 }
 fn ck(r: i32, w: &str) {
     if r == -4 || r == 2 { LOST.store(true, Ordering::Relaxed); }
-    assert!(r == 0, "{}: {}", w, match r { -1 => "sem memória no computador", -2 => "sem memória para a GPU", -4 => "a GPU parou de responder", 2 => "a GPU demorou demais", _ => "erro do Vulkan" });
+    assert!(r == 0, "{}: {}", w, match r { -1 => tr("the computer is out of memory", "sem memória no computador"), -2 => tr("out of memory for the GPU", "sem memória para a GPU"), -4 => tr("the GPU stopped responding", "a GPU parou de responder"), 2 => tr("the GPU took too long", "a GPU demorou demais"), _ => tr("Vulkan error", "erro do Vulkan") });
 }
 
 struct Buf {
@@ -64,6 +66,7 @@ fn attributes(s: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn main() {
+    PT.store(std::env::args().any(|x| x == "--pt"), Ordering::Relaxed);
     std::panic::set_hook(Box::new(|i| {
         let m = i.payload().downcast_ref::<String>().cloned().or(i.payload().downcast_ref::<&str>().map(|x| x.to_string())).unwrap_or_default();
         say(format!("ERR {} ({}:{})", m.replace('\n', " "), i.location().map_or("", |l| l.file()), i.location().map_or(0, |l| l.line())));
@@ -80,14 +83,14 @@ fn main() {
 
 unsafe fn run() {
     let a: Vec<String> = std::env::args().collect();
-    assert!(a.len() >= 6, "uso: adreno-motor <cena> <saida> <largura> <altura> <amostras>");
-    let num = |i: usize| a[i].parse::<u32>().expect("número inválido");
+    assert!(a.len() >= 6, "usage: adreno-motor <scene> <out.raw> <width> <height> <samples>");
+    let num = |i: usize| a[i].parse::<u32>().expect(tr("invalid number", "número inválido"));
     let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let (w, h, spp) = (num(3), num(4), num(5).max(1));
-    assert!(w <= 65535 && h <= 65535, "imagem grande demais");
+    assert!(w <= 65535 && h <= 65535, "{}", tr("the image is too large", "imagem grande demais"));
     let offset: u32 = opt("--seed").map_or(0, |x| x.parse::<u32>().unwrap().wrapping_mul(1 << 20));
-    let scene = std::fs::read(&a[1]).expect("não consegui ler a cena");
-    assert!(&scene[0..4] == b"ADR1", "arquivo de cena desconhecido");
+    let scene = std::fs::read(&a[1]).expect(tr("could not read the scene", "não consegui ler a cena"));
+    assert!(&scene[0..4] == b"ADR1", "{}", tr("unknown scene file", "arquivo de cena desconhecido"));
     let ns = u32::from_le_bytes(scene[4..8].try_into().unwrap()) as usize;
     let mut at = 8 + ns * 8;
     // sections: 0 parameters, 1 triangles, 2 attributes, 3 materials, 4 lights, 5 emitters, 6 node programs, 7 texture table, 8 texels
@@ -98,7 +101,7 @@ unsafe fn run() {
 
     // ---- device
     let lib = LoadLibraryA(b"vulkan-1.dll\0".as_ptr());
-    assert!(!lib.is_null(), "vulkan-1.dll não encontrada");
+    assert!(!lib.is_null(), "{}", tr("vulkan-1.dll not found", "vulkan-1.dll não encontrada"));
     let gipa: Gipa = transmute(GetProcAddress(lib, b"vkGetInstanceProcAddr\0".as_ptr()));
     let app = AppInfo { s: 0, next: null(), name: null(), ver: 0, engine: null(), ever: 0, api: (1 << 22) | (2 << 12) };
     let mut inst: H = null_mut();
@@ -122,7 +125,7 @@ unsafe fn run() {
             pd = d;
         }
     }
-    assert!(!pd.is_null(), "driver Vulkan da Qualcomm (Adreno) não encontrado");
+    assert!(!pd.is_null(), "{}", tr("the Vulkan driver from Qualcomm (Adreno) was not found", "driver Vulkan da Qualcomm (Adreno) não encontrado"));
     let qf = f!(gipa, inst, "vkGetPhysicalDeviceQueueFamilyProperties", H, *mut u32, *mut QFam => ());
     qf(pd, &mut c, null_mut());
     let mut fams: Vec<QFam> = vec![zeroed(); c as usize];
@@ -140,7 +143,7 @@ unsafe fn run() {
     let dc = DevCI { s: 3, next: &bda as *const _ as P, flags: 0, nq: 1, q: &q, nl: 0, l: null(), ne: if stats { 4 } else { 3 }, e: ext.as_ptr(), feat: null() };
     let mut dev: H = null_mut();
     let r = f!(gipa, inst, "vkCreateDevice", H, *const DevCI, P, *mut H => i32)(pd, &dc, null(), &mut dev);
-    assert!(r != -7, "esta GPU ou o driver não tem ray tracing por hardware");
+    assert!(r != -7, "{}", tr("this GPU or its driver has no hardware ray tracing", "esta GPU ou o driver não tem ray tracing por hardware"));
     ck(r, "vkCreateDevice");
     let gdpa: Gipa = f!(gipa, inst, "vkGetDeviceProcAddr", H, *const u8 => H);
     let mut queue: H = null_mut();
@@ -164,7 +167,7 @@ unsafe fn run() {
         // host: device-local + visible + coherent (+ cached when offered); otherwise device-local
         let ty = if host { ok(1 | 2 | 4 | 8).or(ok(1 | 2 | 4)).or(ok(2 | 4)) } else { ok(1) }.expect("memory type");
         let fl = AllocFlags { s: 1000060000, next: null(), flags: 2, mask: 0 };
-        ck(alloc(dev, &AllocInfo { s: 5, next: &fl as *const _ as P, size: r.size, ty }, null(), &mut m), "memória");
+        ck(alloc(dev, &AllocInfo { s: 5, next: &fl as *const _ as P, size: r.size, ty }, null(), &mut m), tr("memory", "memória"));
         ck(bindm(dev, b, m, 0), "vkBindBufferMemory");
         let mut p = null_mut();
         if host {
@@ -200,7 +203,7 @@ unsafe fn run() {
         ck(submit(queue, 1, &Submit { s: 4, next: null(), nw: 0, w: null(), wm: null(), nc: 1, c: &cb, ns: 0, sg: null() }, fence), "envio à GPU");
         // a sleeping computer or a busy GPU may take long; a hung one is reset by Windows, which ends the wait with an error
         let r = (0..6).map(|_| wait(dev, 1, &fence, 1, 10_000_000_000)).find(|&r| r != 2).unwrap_or(2);
-        ck(if fail.get() == 1 { -4 } else { r }, "espera da GPU");
+        ck(if fail.get() == 1 { -4 } else { r }, tr("waiting for the GPU", "espera da GPU"));
         fail.set(fail.get().saturating_sub(1));
         ck(reset(dev, 1, &fence), "fence");
         t.elapsed().as_secs_f64()
@@ -230,7 +233,7 @@ unsafe fn run() {
     };
     let t0 = Instant::now();
     let nt = (secs[1].len() / 48) as u32;
-    assert!(nt > 0, "a cena não tem nenhuma superfície visível");
+    assert!(nt > 0, "{}", tr("the scene has no visible surface", "a cena não tem nenhuma superfície visível"));
     let geo = filled(secs[1], 0x80000 | 0x20, 0);
     let (nopq, nsh) = (par(16) as u32, par(26) as u32);
     let groups: Vec<AsGeom> = [(0, nopq, 1u32), (nopq, nsh - nopq, 2), (nsh, nt - nsh, 2)].iter().map(|&(first, n, flags)| AsGeom { s: 1000150006, next: null(), ty: 0, flags, // 1 opaque, 2 no duplicate candidates
@@ -250,7 +253,7 @@ unsafe fn run() {
     let mut ir: MemReq = zeroed();
     f!(gdpa, dev, "vkGetImageMemoryRequirements", H, N, *mut MemReq => ())(dev, img, &mut ir);
     let ity = (0..mp.nt).find(|&i| ir.bits >> i & 1 == 1 && mp.t[i as usize].flags & 1 == 1).expect("image memory");
-    ck(alloc(dev, &AllocInfo { s: 5, next: null(), size: ir.size, ty: ity }, null(), &mut imem), "memória das imagens");
+    ck(alloc(dev, &AllocInfo { s: 5, next: null(), size: ir.size, ty: ity }, null(), &mut imem), tr("image memory", "memória das imagens"));
     ck(f!(gdpa, dev, "vkBindImageMemory", H, N, N, u64 => i32)(dev, img, imem, 0), "bind image");
     let sub = Sub { aspect: 1, mip: 0, mips: levels, layer: 0, layers };
     let ibar = f!(gdpa, dev, "vkCmdPipelineBarrier", H, u32, u32, u32, u32, P, u32, P, u32, *const ImgBar => ());
@@ -300,7 +303,7 @@ unsafe fn run() {
     }).collect();
     let room = ((limit - 64) / SLOT) as u32 / w;
     let rows = opt("--rows").map_or(if calm { (room / 2).max(LY) } else { room }, |x| x.parse::<u32>().unwrap()).min(room).min(h.div_ceil(LY) * LY) / LY * LY;
-    assert!(rows > 0, "imagem larga demais");
+    assert!(rows > 0, "{}", tr("the image is too wide", "imagem larga demais"));
     let (slots, bands) = (w * rows, h.div_ceil(rows));
     let sz = [PoolSize { ty: 1000150000, n: bands }, PoolSize { ty: 7, n: 12 * bands }, PoolSize { ty: 6, n: 3 * bands }, PoolSize { ty: 1, n: bands }];
     ck(f!(gdpa, dev, "vkCreateDescriptorPool", H, *const DpCI, P, *mut N => i32)(dev, &DpCI { s: 33, next: null(), flags: 0, max: bands, n: 4, sz: sz.as_ptr() }, null(), &mut dp), "dpool");
@@ -319,9 +322,9 @@ unsafe fn run() {
     }).collect();
     let data: [&[u8]; 16] = [&[], secs[0], secs[1], &coords, secs[3], secs[4], secs[5], secs[6], &[], GGX, &[], &[], &[], &[], &normals, &hot];
     let infos: Vec<BufInfo> = (0..NB).map(|i| {
-        assert!(UNIFORM[i] == 0 || data[i].len() <= UNIFORM[i], "cena com {} demais", if i == 5 { "luzes" } else { "materiais" });
+        assert!(UNIFORM[i] == 0 || data[i].len() <= UNIFORM[i], "{}", if i == 5 { tr("too many lights in the scene", "cena com luzes demais") } else { tr("too many materials in the scene", "cena com materiais demais") });
         let b = match i { 0 | 8 => 0, 2 => geo.b, 10 => out.b, 11 => state.b, 12 => count.b, 13 => aux.b, _ => filled(data[i], if UNIFORM[i] > 0 { 0x10 } else { 0x20 }, UNIFORM[i]).b };
-        assert!(data[i].len() <= limit, "cena grande demais para a GPU ({} MB numa tabela só; o limite é {} MB)", data[i].len() >> 20, limit >> 20);
+        assert!(data[i].len() <= limit, "{} ({} MB {} {} MB)", tr("the scene is too large for the GPU", "cena grande demais para a GPU"), data[i].len() >> 20, tr("in one table; the limit is", "numa tabela só; o limite é"), limit >> 20);
         BufInfo { buf: b, off: 0, range: if UNIFORM[i] > 0 { UNIFORM[i] as u64 } else { u64::MAX } }
     }).collect();
     let was = WriteAs { s: 1000150007, next: null(), n: 1, a: &tlas };
@@ -393,7 +396,7 @@ unsafe fn run() {
                 }
                 fresh = false;
                 segments += n;
-                assert!(segments < s * 17 + 100, "a GPU não termina o trabalho"); // a sample has at most 15 segments
+                assert!(segments < s * 17 + 100, "{}", tr("the GPU does not finish the work", "a GPU não termina o trabalho")); // a sample has at most 15 segments
                 if *(flag.p as *const u32) == 0 { break; }
             }
             y0 += rows;
@@ -409,7 +412,7 @@ unsafe fn run() {
         }
     };
     let save = |image: &Vec<f32>| {
-        std::fs::write(&a[2], std::slice::from_raw_parts(image.as_ptr() as *const u8, px * 16)).expect("não consegui gravar a imagem");
+        std::fs::write(&a[2], std::slice::from_raw_parts(image.as_ptr() as *const u8, px * 16)).expect(tr("could not write the image", "não consegui gravar a imagem"));
         say("IMG".into());
     };
     let t = Instant::now();

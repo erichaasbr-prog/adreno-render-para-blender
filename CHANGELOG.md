@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+
+- The interface and messages are now in English too. They follow Blender's language, and the preferences of the extension can fix one: if your Blender is in English and you want to keep Portuguese, choose it there. Images are the same as in 1.1.0.
+
 ## 1.1.0
 
 - 1.4 to 1.6 times faster, measured on six test scenes at the same sample count.

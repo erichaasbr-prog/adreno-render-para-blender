@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Open Image Denoise, the copy that ships with Blender, loaded at run time.
+use crate::tr;
 use crate::vk::{GetProcAddress, LoadLibraryW, H};
 use std::ffi::{c_char, CStr};
 use std::mem::transmute;
@@ -13,8 +14,8 @@ unsafe fn library(dir: &str, name: &str) -> H {
 pub unsafe fn run(dir: &str, image: &mut [f32], guides: &[f32], w: usize, h: usize) -> Result<(), String> {
     for n in ["tbb12.dll", "OpenImageDenoise_core.dll", "OpenImageDenoise_device_cpu.dll"] { library(dir, n); } // so that the CPU module is found outside Blender's own process
     let lib = library(dir, "OpenImageDenoise.dll");
-    if lib.is_null() { return Err("removedor de ruído do Blender não encontrado; a imagem ficou sem ele".into()); }
-    macro_rules! g { ($n:literal, $($t:ty),* => $r:ty) => {{ let p = GetProcAddress(lib, concat!($n, "\0").as_ptr()); if p.is_null() { return Err(concat!("função ausente no removedor de ruído: ", $n).into()); } transmute::<H, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
+    if lib.is_null() { return Err(tr("Blender's denoiser was not found; the image was left without it", "removedor de ruído do Blender não encontrado; a imagem ficou sem ele").into()); }
+    macro_rules! g { ($n:literal, $($t:ty),* => $r:ty) => {{ let p = GetProcAddress(lib, concat!($n, "\0").as_ptr()); if p.is_null() { return Err(format!("{}: {}", tr("function missing in the denoiser", "função ausente no removedor de ruído"), $n)); } transmute::<H, unsafe extern "C" fn($($t),*) -> $r>(p) }} }
     let dev = g!("oidnNewDevice", i32 => H)(1);
     g!("oidnCommitDevice", H => ())(dev);
     let err = g!("oidnGetDeviceError", H, *mut *const c_char => i32);
@@ -32,7 +33,7 @@ pub unsafe fn run(dir: &str, image: &mut [f32], guides: &[f32], w: usize, h: usi
     g!("oidnCommitFilter", H => ())(filter);
     g!("oidnExecuteFilter", H => ())(filter);
     let mut m: *const c_char = std::ptr::null();
-    if err(dev, &mut m) != 0 { return Err(format!("removedor de ruído: {}", if m.is_null() { "erro".into() } else { CStr::from_ptr(m).to_string_lossy() })); }
+    if err(dev, &mut m) != 0 { return Err(format!("{}: {}", tr("denoiser", "removedor de ruído"), if m.is_null() { tr("error", "erro").into() } else { CStr::from_ptr(m).to_string_lossy() })); }
     image.copy_from_slice(&out);
     Ok(())
 }
