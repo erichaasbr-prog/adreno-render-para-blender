@@ -1,0 +1,10 @@
+# made by motor/build.ps1 and empacotar.ps1
+motor/shaders/spv/
+motor/shaders/ggx.bin
+motor/target/
+blender/bin/
+blender/LICENSE
+blender/CREDITS.md
+blender/LICENSES/
+__pycache__/
+*.zip
